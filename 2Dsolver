@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+
+'''
+This implementation is inspired by:
+    https://github.com/PhoenixSmaug
+
+It uses the free and open-source CBC solver via CVXPY.
+For more information about CBC, see:
+    - Official site: https://www.coin-or.org/Cbc/
+    - GitHub repository: https://github.com/coin-or/Cbc
+'''
+
+import cvxpy as cp
+import numpy as np
+import sys
+
+def make_piece_from_rows(rows):
+    return np.array([[c == '1' for c in row] for row in rows], dtype=bool)
+
+pieces = []
+pieces.append(make_piece_from_rows(["010", "110", "011"]))      # F
+pieces.append(make_piece_from_rows(["100", "100", "100", "100", "100"]))  # I
+pieces.append(make_piece_from_rows(["100", "100", "100", "110"]))      # L
+
+def rotate(piece, d):
+    p = piece.copy()
+    if d == 1:
+        res = p
+    elif d == 2:
+        res = np.rot90(p, 1)
+    elif d == 3:
+        res = np.rot90(p, 2)
+    elif d == 4:
+        res = np.rot90(p, 3)
+    elif d < 9:
+        res = np.fliplr(rotate(p, d - 4))
+    else:
+        raise ValueError("d must be in 1..8")
+    rows = np.any(res, axis=1)
+    cols = np.any(res, axis=0)
+    return res[rows][:, cols]
+
+def solve_pentomino(width=20, height=20, verbose=True):
+    n_pieces = len(pieces)
+    n_dirs = 8
+
+    # binary variables
+    x = cp.Variable((width, height), boolean=True)
+    y = cp.Variable((width, height), boolean=True)
+
+    # use dict to hold the variables
+    z = {}
+    active = {(i, j): [] for i in range(width) for j in range(height)}
+
+    for p_idx, piece in enumerate(pieces):
+        for d in range(1, n_dirs + 1):
+            pmat = rotate(piece, d)
+            ph, pw = pmat.shape
+            for w in range(width - pw + 1):
+                for h in range(height - ph + 1):
+                    z[(w, h, p_idx, d)] = cp.Variable(boolean=True)
+                    for j in range(ph):
+                        for i in range(pw):
+                            if pmat[j, i]:
+                                active[(w + i, h + j)].append(z[(w, h, p_idx, d)])
+
+    constraints = []
+
+    # each piece placed exactly once
+    for p_idx in range(n_pieces):
+        vars_piece = [z[(w, h, p_idx, d)] for (w, h, p, d) in z if p == p_idx]
+        constraints.append(cp.sum(vars_piece) == 1)
+
+    # no overlaps & boundary definition
+    for (i, j), zlist in active.items():
+        if zlist:
+            constraints.append(cp.sum(zlist) <= 1)
+            constraints.append(cp.sum(zlist) == y[i, j])
+        else:
+            constraints.append(y[i, j] == 0)
+
+    # edge cells = 0
+    for w in range(width):
+        for h in range(height):
+            if w == 0 or h == 0 or w == width - 1 or h == height - 1:
+                constraints += [x[w, h] == 0, y[w, h] == 0]
+
+    # no cell is both interior and boundary
+    constraints += [x + y <= 1]
+
+    # neighbor propagation (approx version)
+    # ensures interior cannot leak through open boundary
+    for w in range(1, width - 1):
+        for h in range(1, height - 1):
+            neighs = [
+                (w - 1, h),
+                (w + 1, h),
+                (w, h - 1),
+                (w, h + 1),
+                (w - 1, h - 1),
+                (w + 1, h - 1),
+                (w + 1, h + 1),
+                (w - 1, h + 1),
+            ]
+            for (nw, nh) in neighs:
+                constraints.append((1 - x[w, h]) + y[nw, nh] + x[nw, nh] >= 1)
+
+    # symmetry breaking - forces to touch corner :) 
+    if width >= 2:
+        constraints.append(cp.sum(y[1, :]) >= 1)
+    if height >= 2:
+        constraints.append(cp.sum(y[:, 1]) >= 1)
+
+    # objective: maximize interior area
+    objective = cp.Maximize(cp.sum(x))
+
+    # build problem
+    problem = cp.Problem(objective, constraints)
+
+    problem.solve(solver=cp.CBC, verbose=verbose)
+
+    print(f"\nSolver status: {problem.status}")
+    print(f"Objective (enclosed area): {problem.value:.0f}")
+
+    return (problem.value, x, y, z)
+
+
+def pretty_print(matrix, zero='.', sep=' '):
+    arr = np.array(matrix)
+
+    if arr.ndim == 1:
+        print(sep.join(str(int(x)) if x != 0 else zero for x in arr))
+    elif arr.ndim == 2:
+        for row in arr:
+            print(sep.join(str(int(x)) if x != 0 else zero for x in row))
+    else:
+        for i in range(arr.shape[0]):
+            pretty_print(arr[i], zero=zero, sep=sep)
+
+def get_active_cell(z, p_idx, d, width, height):
+    for w in range(width):
+        for h in range(height):
+            if (w, h, p_idx, d) not in z:
+                continue
+
+            if z[(w, h, p_idx, d)].value == True:
+                return (w,h)
+    
+    return None
+
+def dump_information(data, width, height):
+    obj, x, y, z = data
+    with open("pentomino_results.txt", "w") as f:
+        sys.stdout = f
+        print(f"Objective (enclosed area): {obj:.0f}")
+
+        print("\nInterior grid (x):")
+        pretty_print(x.value)
+
+        print("\nBoundary grid (y):")
+        pretty_print(y.value)
+
+        print("\nPiece placements (z):")
+
+        # TODO reverse height width
+        board = np.zeros((height, width), dtype=int)
+        for p_idx, piece in enumerate(pieces):
+            appeared = False
+
+            for d in range(1, 9):
+                position = get_active_cell(z, p_idx, d, width, height)
+                if not position:
+                    continue
+                
+                site_board = np.zeros((height, width), dtype=int)
+                appeared = True
+                offset_x, offset_y = position
+
+                pmat = rotate(piece, d)
+                ph, pw = pmat.shape
+
+                board[offset_y:offset_y + ph, offset_x:offset_x + pw] = (1 + p_idx) * pmat
+                site_board[offset_y:offset_y + ph, offset_x:offset_x + pw] = pmat
+                print(f"\nPiece placement of piece {p_idx}:")
+                pretty_print(site_board.T)
+                #break d-loop?
+
+            if not appeared:
+                raise Exception(f"Piece {p_idx} did not appear!")
+
+        print("\nPiece placements (z) overall:")
+        pretty_print(board.T)
+
+        sys.stdout = sys.__stdout__
+
+
+
+if __name__ == "__main__":
+    width = 9
+    height = 5
+    data = solve_pentomino(width=width, height=height)
+    dump_information(data, width, height)
+    
