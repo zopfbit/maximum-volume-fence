@@ -1,26 +1,67 @@
 #!/usr/bin/env python3
 
-'''
-This implementation is inspired by:
-    https://github.com/PhoenixSmaug
+"""
+This implementation solves the 9th riddle of the article Maximale Zäune mit Polyformen 
+by Alexis Langlois-Rémillard, Mia Müßig und Érika Roldán from the Deutschen Mathematiker-Vereinigung,
+    doi:10.1515/dmvm-2025-0056 and is inspired by https://github.com/PhoenixSmaug
 
 It uses the free and open-source CBC solver via CVXPY.
 For more information about CBC, see:
     - Official site: https://www.coin-or.org/Cbc/
     - GitHub repository: https://github.com/coin-or/Cbc
-'''
+
+Open TODOS
+- change height/width to width/height everywhere or display the transpose when saveing/printing the solution
+- write an input parser
+- write an output visualizer, that uses the transcribed output txt file
+"""
 
 import cvxpy as cp
 import numpy as np
 import sys
 
+
 def make_piece_from_rows(rows):
-    return np.array([[c == '1' for c in row] for row in rows], dtype=bool)
+    return np.array([[c == "1" for c in row] for row in rows], dtype=bool)
+
 
 pieces = []
-pieces.append(make_piece_from_rows(["010", "110", "011"]))      # F
-pieces.append(make_piece_from_rows(["100", "100", "100", "100", "100"]))  # I
-pieces.append(make_piece_from_rows(["100", "100", "100", "110"]))      # L
+# F
+pieces.append(make_piece_from_rows(["010", "110", "011"]))
+
+# I
+pieces.append(make_piece_from_rows(["11111"]))
+
+# L
+pieces.append(make_piece_from_rows(["1111", "0001"]))
+
+# N
+pieces.append(make_piece_from_rows(["0111", "1100"]))
+
+# P
+pieces.append(make_piece_from_rows(["111", "110"]))
+
+# T
+pieces.append(make_piece_from_rows(["100", "111", "100"]))
+
+# U
+pieces.append(make_piece_from_rows(["11", "01", "11"]))
+
+# V
+pieces.append(make_piece_from_rows(["111", "001", "001"]))
+
+# W
+pieces.append(make_piece_from_rows(["110", "011", "001"]))
+
+# X
+pieces.append(make_piece_from_rows(["010", "111", "010"]))
+
+# Y
+pieces.append(make_piece_from_rows(["0100", "1111"]))
+
+# Z
+pieces.append(make_piece_from_rows(["100", "111", "001"]))
+
 
 def rotate(piece, d):
     p = piece.copy()
@@ -40,6 +81,7 @@ def rotate(piece, d):
     cols = np.any(res, axis=0)
     return res[rows][:, cols]
 
+
 def solve_pentomino(width=20, height=20, verbose=True):
     n_pieces = len(pieces)
     n_dirs = 8
@@ -55,13 +97,13 @@ def solve_pentomino(width=20, height=20, verbose=True):
     for p_idx, piece in enumerate(pieces):
         for d in range(1, n_dirs + 1):
             pmat = rotate(piece, d)
-            ph, pw = pmat.shape
+            pw, ph = pmat.shape
             for w in range(width - pw + 1):
                 for h in range(height - ph + 1):
                     z[(w, h, p_idx, d)] = cp.Variable(boolean=True)
                     for j in range(ph):
                         for i in range(pw):
-                            if pmat[j, i]:
+                            if pmat[i, j]:
                                 active[(w + i, h + j)].append(z[(w, h, p_idx, d)])
 
     constraints = []
@@ -83,10 +125,11 @@ def solve_pentomino(width=20, height=20, verbose=True):
     for w in range(width):
         for h in range(height):
             if w == 0 or h == 0 or w == width - 1 or h == height - 1:
-                constraints += [x[w, h] == 0, y[w, h] == 0]
+                constraints.append(x[w, h] == 0)
+                constraints.append(y[w, h] == 0)
 
     # no cell is both interior and boundary
-    constraints += [x + y <= 1]
+    constraints.append(x + y <= 1)
 
     # neighbor propagation (approx version)
     # ensures interior cannot leak through open boundary
@@ -102,10 +145,10 @@ def solve_pentomino(width=20, height=20, verbose=True):
                 (w + 1, h + 1),
                 (w - 1, h + 1),
             ]
-            for (nw, nh) in neighs:
+            for nw, nh in neighs:
                 constraints.append((1 - x[w, h]) + y[nw, nh] + x[nw, nh] >= 1)
 
-    # symmetry breaking - forces to touch corner :) 
+    # symmetry breaking - forces to touch corner :)
     if width >= 2:
         constraints.append(cp.sum(y[1, :]) >= 1)
     if height >= 2:
@@ -125,7 +168,7 @@ def solve_pentomino(width=20, height=20, verbose=True):
     return (problem.value, x, y, z)
 
 
-def pretty_print(matrix, zero='.', sep=' '):
+def pretty_print(matrix, zero=".", sep=" "):
     arr = np.array(matrix)
 
     if arr.ndim == 1:
@@ -137,6 +180,7 @@ def pretty_print(matrix, zero='.', sep=' '):
         for i in range(arr.shape[0]):
             pretty_print(arr[i], zero=zero, sep=sep)
 
+
 def get_active_cell(z, p_idx, d, width, height):
     for w in range(width):
         for h in range(height):
@@ -144,9 +188,10 @@ def get_active_cell(z, p_idx, d, width, height):
                 continue
 
             if z[(w, h, p_idx, d)].value == True:
-                return (w,h)
-    
+                return (w, h)
+
     return None
+
 
 def dump_information(data, width, height):
     obj, x, y, z = data
@@ -162,8 +207,7 @@ def dump_information(data, width, height):
 
         print("\nPiece placements (z):")
 
-        # TODO reverse height width
-        board = np.zeros((height, width), dtype=int)
+        board = np.zeros((width, height), dtype=int)
         for p_idx, piece in enumerate(pieces):
             appeared = False
 
@@ -171,33 +215,37 @@ def dump_information(data, width, height):
                 position = get_active_cell(z, p_idx, d, width, height)
                 if not position:
                     continue
-                
-                site_board = np.zeros((height, width), dtype=int)
+
+                site_board = np.zeros((width, height), dtype=int)
                 appeared = True
-                offset_x, offset_y = position
+                offset_width, offset_height = position
 
                 pmat = rotate(piece, d)
-                ph, pw = pmat.shape
+                piece_width, piece_height = pmat.shape
 
-                board[offset_y:offset_y + ph, offset_x:offset_x + pw] = (1 + p_idx) * pmat
-                site_board[offset_y:offset_y + ph, offset_x:offset_x + pw] = pmat
+                board[
+                    offset_width : offset_width + piece_width,
+                    offset_height : offset_height + piece_height,
+                ] = (1 + p_idx) * pmat
+                site_board[
+                    offset_width : offset_width + piece_width,
+                    offset_height : offset_height + piece_height,
+                ] = pmat
                 print(f"\nPiece placement of piece {p_idx}:")
-                pretty_print(site_board.T)
-                #break d-loop?
+                pretty_print(site_board)
+                # break d-loop?
 
             if not appeared:
                 raise Exception(f"Piece {p_idx} did not appear!")
 
         print("\nPiece placements (z) overall:")
-        pretty_print(board.T)
+        pretty_print(board)
 
         sys.stdout = sys.__stdout__
 
 
-
 if __name__ == "__main__":
-    width = 9
-    height = 5
+    width = 20
+    height = 20
     data = solve_pentomino(width=width, height=height)
     dump_information(data, width, height)
-    

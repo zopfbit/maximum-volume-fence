@@ -6,41 +6,26 @@ import sys
 
 ORIENTATIONS_3D = 16  # 4 rotations * 2 flips along each of the 3 axes
 
+
 def make_piece_from_slices(slices):
-    """
-    Convert a list of 2D string slices into a 3D boolean array.
-
-    Parameters
-    ----------
-    slices : list of list of strings
-        Each element is a 2D slice represented as a list of strings of '0'/'1'.
-
-    Returns
-    -------
-    np.ndarray
-        Boolean 3D array of shape (depth, height, width)
-    """
-    # Each slice -> 2D boolean array
     return np.array(
         [[[c == "1" for c in row] for row in slice_] for slice_ in slices], dtype=bool
     )
 
 
 pieces = []
-pieces.append(make_piece_from_slices(
-    [["111", "111", "111"], ["111", "101", "111"]] 
-))
-pieces.append(make_piece_from_slices(
-    [["111", "111", "111"]]
-))  
+pieces.append(make_piece_from_slices([["111", "111", "111"], ["111", "101", "111"]]))
+# pieces.append(make_piece_from_slices([["1111", "1111", "1111"], ["1111", "0000", "0000"], ["1111", "0000", "0000"], ["1111", "0000", "0000"]]))
+# pieces.append(make_piece_from_slices([["1111", "1111", "1111"], ["1111", "0000", "0000"], ["1111", "0000", "0000"], ["1111", "0000", "0000"]]))
+pieces.append(make_piece_from_slices([["1111", "1111", "1111"]]))
 
 
 def rotate(piece, d):
-    """"
+    """ "
     rotation number from 1 to 16
     """
     p = piece.copy()
-    
+
     # Determine flips
     if d <= 4:
         flip_axes = ()
@@ -58,10 +43,10 @@ def rotate(piece, d):
     # Apply flips
     for axis in flip_axes:
         p = np.flip(p, axis=axis)
-    
+
     # Rotate around z-axis (axes 1,2 = height, width)
     p = np.rot90(p, k=rot, axes=(1, 2))
-    
+
     # Trim empty slices along each axis
     mask0 = np.any(p, axis=(1, 2))
     mask1 = np.any(p, axis=(0, 2))
@@ -78,29 +63,37 @@ def solve_pentocube(width=20, height=20, depth=20, verbose=True):
 
     # use dict to hold the variables
     z = {}
-    active_tiles_map = {(i, j, k): [] for i in range(width) for j in range(height) for k in range(depth)}
+    active_tiles_map = {
+        (i, j, k): [] for i in range(width) for j in range(height) for k in range(depth)
+    }
 
     for p_idx, piece in enumerate(pieces):
         for orientation in range(1, ORIENTATIONS_3D + 1):
             piece_mat = rotate(piece, orientation)
-            piece_height, piece_width, piece_depth = piece_mat.shape
-            
+            piece_width, piece_height, piece_depth = piece_mat.shape
+
             for w in range(width - piece_width + 1):
                 for h in range(height - piece_height + 1):
                     for d in range(depth - piece_depth + 1):
 
-                        z[(w, h, depth, p_idx, orientation)] = cp.Variable(boolean=True)
+                        z[(w, h, d, p_idx, orientation)] = cp.Variable(boolean=True)
                         for j in range(piece_height):
                             for i in range(piece_width):
                                 for k in range(piece_depth):
-                                    if piece_mat[j, i, k]:
-                                        active_tiles_map[(w + i, h + j, d + k)].append(z[(w, h, d, p_idx, orientation)])
+                                    if piece_mat[i, j, k]:
+                                        active_tiles_map[(w + i, h + j, d + k)].append(
+                                            z[(w, h, d, p_idx, orientation)]
+                                        )
 
     constraints = []
 
     # each piece placed exactly once
     for p_idx in range(n_pieces):
-        vars_piece = [z[(w, h, d, p_idx, d)] for (w, h, d, p, d) in z if p == p_idx]
+        vars_piece = [
+            z[(w, h, d, p_idx, orientation)]
+            for (w, h, d, p, orientation) in z.keys()
+            if p == p_idx
+        ]
         constraints.append(cp.sum(vars_piece) == 1)
 
     # no overlaps of pieces and definition of y
@@ -115,49 +108,58 @@ def solve_pentocube(width=20, height=20, depth=20, verbose=True):
     for w in range(width):
         for h in range(height):
             for d in range(depth):
-                if w == 0 or h == 0 or d == 0 or w == width - 1 or h == height - 1 or d == depth - 1:
-                    constraints.append([x[w, h, d] == 0, y[w, h, d] == 0])
+                if (
+                    w == 0
+                    or h == 0
+                    or d == 0
+                    or w == width - 1
+                    or h == height - 1
+                    or d == depth - 1
+                ):
+                    constraints.append(x[w, h, d] == 0)
+                    constraints.append(y[w, h, d] == 0)
 
     # no cell is both interior and boundary
-    constraints.append([x + y <= 1])
+    constraints.append(x + y <= 1)
 
-    # neighbor propagation (approx version)
-    # ensures interior cannot leak through open boundary
+    # neighbor propagation
     for w in range(1, width - 1):
         for h in range(1, height - 1):
             for d in range(1, depth - 1):
                 neighs = [
-    (w-1, h, d),
-    (w+1, h, d),
-    (w, h-1, d),
-    (w, h+1, d),
-    (w-1, h-1, d),
-    (w+1, h-1, d),
-    (w+1, h+1, d),
-    (w-1, h+1, d),
-
-    # Depth - 1
-    (w-1, h, d-1),
-    (w+1, h, d-1),
-    (w, h-1, d-1),
-    (w, h+1, d-1),
-    (w-1, h-1, d-1),
-    (w+1, h-1, d-1),
-    (w+1, h+1, d-1),
-    (w-1, h+1, d-1),
-
-    # Depth + 1
-    (w-1, h, d+1),
-    (w+1, h, d+1),
-    (w, h-1, d+1),
-    (w, h+1, d+1),
-    (w-1, h-1, d+1),
-    (w+1, h-1, d+1),
-    (w+1, h+1, d+1),
-    (w-1, h+1, d+1),
-            ]
-            for nw, nh, nd in neighs:
-                constraints.append((1 - x[w, h, d]) + y[nw, nh, nd] + x[nw, nh, nd] >= 1)
+                    (w - 1, h, d),
+                    (w + 1, h, d),
+                    (w, h - 1, d),
+                    (w, h + 1, d),
+                    (w - 1, h - 1, d),
+                    (w + 1, h - 1, d),
+                    (w + 1, h + 1, d),
+                    (w - 1, h + 1, d),
+                    # Depth - 1
+                    (w, h, d - 1),
+                    (w - 1, h, d - 1),
+                    (w + 1, h, d - 1),
+                    (w, h - 1, d - 1),
+                    (w, h + 1, d - 1),
+                    (w - 1, h - 1, d - 1),
+                    (w + 1, h - 1, d - 1),
+                    (w + 1, h + 1, d - 1),
+                    (w - 1, h + 1, d - 1),
+                    # Depth + 1
+                    (w, h, d + 1),
+                    (w - 1, h, d + 1),
+                    (w + 1, h, d + 1),
+                    (w, h - 1, d + 1),
+                    (w, h + 1, d + 1),
+                    (w - 1, h - 1, d + 1),
+                    (w + 1, h - 1, d + 1),
+                    (w + 1, h + 1, d + 1),
+                    (w - 1, h + 1, d + 1),
+                ]
+                for nw, nh, nd in neighs:
+                    constraints.append(
+                        (1 - x[w, h, d]) + y[nw, nh, nd] + x[nw, nh, nd] >= 1
+                    )
 
     # symmetry breaking - forces to touch corner :)
     if width >= 2:
@@ -170,7 +172,6 @@ def solve_pentocube(width=20, height=20, depth=20, verbose=True):
     # objective: maximize interior area
     objective = cp.Maximize(cp.sum(x))
 
-    # build problem
     problem = cp.Problem(objective, constraints)
 
     problem.solve(solver=cp.CBC, verbose=verbose)
@@ -182,6 +183,10 @@ def solve_pentocube(width=20, height=20, depth=20, verbose=True):
 
 
 def pretty_print(matrix, zero=".", sep=" "):
+    if matrix is None:
+        print("[]")
+        return
+
     arr = np.array(matrix)
 
     if arr.ndim == 1:
@@ -196,21 +201,24 @@ def pretty_print(matrix, zero=".", sep=" "):
             row_str = []
             for d in range(depth):
                 # Convert row of current layer to string
-                row_str.append(" ".join(str(int(x)) if x != 0 else zero for x in arr[d, row, :]))
+                row_str.append(
+                    " ".join(str(int(x)) if x != 0 else zero for x in arr[d, row, :])
+                )
             # Join layers with some spacing
             print("   ".join(row_str))
     else:
         for i in range(arr.shape[0]):
             pretty_print(arr[i], zero=zero, sep=sep)
 
-def get_active_cell(z, p_idx, d, width, height, depth):
+
+def get_active_cell(z, p_idx, orientation, width, height, depth):
     for w in range(width):
         for h in range(height):
             for d in range(depth):
-                if (w, h, d, p_idx, d) not in z:
+                if (w, h, d, p_idx, orientation) not in z:
                     continue
 
-                if z[(w, h, d, p_idx)].value == True:
+                if z[(w, h, d, p_idx, orientation)].value == True:
                     return (w, h, d)
 
     return None
@@ -230,42 +238,47 @@ def dump_information(data, width, height, depth):
 
         print("\nPiece placements (z):")
 
-        # TODO reverse height width
-        board = np.zeros((depth, height, width), dtype=int)
+        board = np.zeros((width, height, depth), dtype=int)
         for p_idx, piece in enumerate(pieces):
             appeared = False
 
-            for d in range(1, ORIENTATIONS_3D + 1):
-                position = get_active_cell(z, p_idx, d, width, height, depth)
+            for orientation in range(1, ORIENTATIONS_3D + 1):
+                position = get_active_cell(z, p_idx, orientation, width, height, depth)
                 if not position:
                     continue
 
-                site_board = np.zeros((height, width), dtype=int)
+                site_board = np.zeros((width, height, depth), dtype=int)
                 appeared = True
-                offset_x, offset_y = position
+                offset_width, offset_height, offset_depth = position
 
-                pmat = rotate(piece, d)
-                ph, pw = pmat.shape
+                pmat = rotate(piece, orientation)
+                piece_width, piece_height, piece_depth = pmat.shape
 
-                board[offset_y : offset_y + ph, offset_x : offset_x + pw] = (
-                    1 + p_idx
-                ) * pmat
-                site_board[offset_y : offset_y + ph, offset_x : offset_x + pw] = pmat
+                board[
+                    offset_width : offset_width + piece_width,
+                    offset_height : offset_height + piece_height,
+                    offset_depth : offset_depth + piece_depth,
+                ] = (1 + p_idx) * pmat
+                site_board[
+                    offset_width : offset_width + piece_width,
+                    offset_height : offset_height + piece_height,
+                    offset_depth : offset_depth + piece_depth,
+                ] = pmat
                 print(f"\nPiece placement of piece {p_idx}:")
-                pretty_print(site_board.T)
+                pretty_print(site_board)
 
             if not appeared:
                 raise Exception(f"Piece {p_idx} did not appear!")
 
         print("\nPiece placements (z) overall:")
-        pretty_print(board.T)
+        pretty_print(board)
 
         sys.stdout = sys.__stdout__
 
 
 if __name__ == "__main__":
-    width = 9
-    height = 5
-    depth = 5
+    width = 7
+    height = 9
+    depth = 7
     data = solve_pentocube(width=width, height=height, depth=depth)
     dump_information(data, width, height, depth)
